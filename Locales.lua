@@ -6,7 +6,7 @@ local L = {
 	MOBILE         = "On mobile",
 	NOTE           = "Note: %s",
 	OFFICER_NOTE   = "Officer note: %s",
-	HINT_MENU      = "Right-click a result for the usual member menu",
+	HINT_MENU      = "Left-click a result for the member details and notes, right-click for the usual menu",
 	HINT_MOVE      = "Alt + drag the search bar to move it",
 	HELP_TITLE     = "Guild Search Bar commands:",
 	HELP_NOTES     = "/gsb notes - also search in notes (now: %s)",
@@ -23,7 +23,7 @@ if GetLocale() == "frFR" then
 	L.MOBILE         = "Sur mobile"
 	L.NOTE           = "Note : %s"
 	L.OFFICER_NOTE   = "Note d'officier : %s"
-	L.HINT_MENU      = "Clic droit sur un résultat pour le menu habituel du membre"
+	L.HINT_MENU      = "Clic gauche sur un résultat pour la fiche et les notes du membre, clic droit pour le menu habituel"
 	L.HINT_MOVE      = "Alt + glisser la barre de recherche pour la déplacer"
 	L.HELP_TITLE     = "Commandes de Guild Search Bar :"
 	L.HELP_NOTES     = "/gsb notes - chercher aussi dans les notes (actuellement : %s)"

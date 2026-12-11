@@ -17,8 +17,10 @@
 --   * Right-click calls Blizzard's own CommunitiesMemberListMixin:OnClubMemberButtonClicked,
 --     which builds the context menu and opens it with UnitPopup_OpenMenu
 --     ("COMMUNITIES_GUILD_MEMBER"), exactly as a click on a roster row does.
---     The menu is opened from addon code, so any entry the game reserves for its
---     own interface can be refused by the game (same trade as LFG Forever).
+--   * Left-click opens Blizzard's member detail window (notes, rank) with
+--     CommunitiesFrame:OpenGuildMemberDetailFrame, the call a roster row makes.
+--     The menu and the window are opened from addon code, so any action the game
+--     reserves for its own interface can be refused by the game (same trade as LFG Forever).
 
 local ADDON, ns = ...
 local L = ns.L
@@ -169,11 +171,21 @@ local function Row_OnEnter(self)
 end
 
 local function Row_OnClick(self, button)
-	if button ~= "RightButton" then return end
-	local ml = GetMemberList()
-	if ml and ml.OnClubMemberButtonClicked then
-		-- Blizzard's own handler: same context data, same menu as a roster row.
-		ml:OnClubMemberButtonClicked(self, "RightButton")
+	if button == "RightButton" then
+		local ml = GetMemberList()
+		if ml and ml.OnClubMemberButtonClicked then
+			-- Blizzard's own handler: same context data, same menu as a roster row.
+			ml:OnClubMemberButtonClicked(self, "RightButton")
+		end
+	elseif button == "LeftButton" then
+		-- Same call as a left click on a roster row (CommunitiesMemberListMixin:OnClubMemberButtonClicked):
+		-- the member detail window on the right, with the public and officer notes.
+		-- It goes straight to CommunitiesFrame, so Blizzard's roster list is never touched.
+		local m = self.GetMemberInfo and self:GetMemberInfo()
+		local clubId = GetGuildClubId()
+		if m and clubId and CommunitiesFrame and CommunitiesFrame.OpenGuildMemberDetailFrame then
+			CommunitiesFrame:OpenGuildMemberDetailFrame(clubId, m)
+		end
 	end
 end
 
