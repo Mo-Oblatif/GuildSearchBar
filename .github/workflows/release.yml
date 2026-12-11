@@ -1,0 +1,26 @@
+name: Release
+
+# Pushing a version tag (for example v1.3.0) builds the zip and uploads it
+# to CurseForge and to GitHub Releases. The CF_API_KEY secret must be set.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # v2.7.0 is the first packager version that files Interface 16xxx under
+      # WoW Forever instead of Retail.
+      - uses: BigWigsMods/packager@v2.7.0

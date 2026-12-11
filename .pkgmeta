@@ -1,0 +1,4 @@
+package-as: GuildSearchBar
+
+ignore:
+  - README.md
