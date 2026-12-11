@@ -35,6 +35,7 @@ local members = {}                    -- sanitized ClubMemberInfo copies + searc
 local membersDirty = true
 local searchActive = false
 local wasShown = false
+local RefreshResults                  -- defined further down, used by the note editor
 
 ---------------------------------------------------------------------------
 -- Helpers
@@ -137,6 +138,174 @@ local function FindMatches(text)
 end
 
 ---------------------------------------------------------------------------
+-- Note editor (Shift + left-click on a result)
+---------------------------------------------------------------------------
+-- Blizzard's member detail window saves notes with C_GuildInfo.SetNote, which the
+-- game blocks once the window was opened from addon code. This editor is our own
+-- frame and tries the older roster API (GuildRosterSetPublicNote /
+-- GuildRosterSetOfficerNote, by roster index). Nothing of Blizzard's is touched:
+-- if the game refuses, it just says so. The result is checked on the roster
+-- afterwards and reported in the chat.
+
+local editor
+local actionBlocked = false
+local NOTE_MAX = 31
+
+local function SameName(a, b)
+	if type(a) ~= "string" or type(b) ~= "string" or IsSecret(a) or IsSecret(b) then return false end
+	if a == b then return true end
+	return (a:match("^[^-]+") or a) == (b:match("^[^-]+") or b) and not (a:find("-", 1, true) and b:find("-", 1, true))
+end
+
+-- Roster index of a member, plus the notes the roster has for them now.
+local function FindRosterIndex(m)
+	if not (GetNumGuildMembers and GetGuildRosterInfo) then return nil end
+	for i = 1, GetNumGuildMembers() or 0 do
+		local name, _, _, _, _, _, pub, off, _, _, _, _, _, _, _, _, guid = GetGuildRosterInfo(i)
+		local byGuid = m.guid and guid and not IsSecret(guid) and guid == m.guid
+		if byGuid or SameName(name, m.name) then return i, pub, off end
+	end
+	return nil
+end
+
+local function SaveNote(m, text, isPublic)
+	local fn = isPublic and _G.GuildRosterSetPublicNote or _G.GuildRosterSetOfficerNote
+	local index = FindRosterIndex(m)
+	if fn and index then
+		pcall(fn, index, text)
+		return true
+	elseif C_GuildInfo and C_GuildInfo.SetNote and m.guid then
+		pcall(C_GuildInfo.SetNote, m.guid, text, isPublic)
+		return true
+	end
+	return false
+end
+
+local function NoteMatches(current, wanted)
+	if IsSecret(current) then return nil end      -- can't be read: unknown
+	return (current or "") == wanted
+end
+
+local function SaveEditor()
+	local m = editor.member
+	editor:Hide()
+	if not m then return end
+	local wantPub, wantOff
+	if editor.pub:IsEnabled() and editor.pub:GetText() ~= (m.memberNote or "") then wantPub = editor.pub:GetText() end
+	if editor.off:IsShown() and editor.off:IsEnabled() and editor.off:GetText() ~= (m.officerNote or "") then
+		wantOff = editor.off:GetText()
+	end
+	if not wantPub and not wantOff then return end
+
+	actionBlocked = false
+	local sent = true
+	if wantPub then sent = SaveNote(m, wantPub, true) and sent end
+	if wantOff then sent = SaveNote(m, wantOff, false) and sent end
+	if not sent then Print(L.NOT_FOUND) return end
+
+	-- Ask the server for a fresh roster, then check what it says.
+	C_Timer.After(1, function() if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end end)
+	C_Timer.After(3, function()
+		local _, pub, off = FindRosterIndex(m)
+		local ok, unknown = true, false
+		for _, pair in ipairs({ { wantPub, pub }, { wantOff, off } }) do
+			if pair[1] then
+				local match = NoteMatches(pair[2], pair[1])
+				if match == nil then unknown = true elseif not match then ok = false end
+			end
+		end
+		if actionBlocked or not ok then
+			Print(L.REFUSED)
+		elseif unknown then
+			Print(L.UNVERIFIED)
+		else
+			Print(L.SAVED)
+		end
+		membersDirty = true
+		if searchActive then RefreshResults() end
+	end)
+end
+
+local function MakeNoteBox(parent, label, y)
+	local text = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	text:SetPoint("TOPLEFT", 18, y)
+	text:SetText(label)
+	local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+	eb:SetSize(276, 20)
+	eb:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 6, -4)
+	eb:SetAutoFocus(false)
+	eb:SetMaxLetters(NOTE_MAX)
+	eb:SetScript("OnEnterPressed", SaveEditor)
+	eb:SetScript("OnEscapePressed", function() editor:Hide() end)
+	eb.label = text
+	return eb
+end
+
+local function CreateEditor()
+	local ok, f = pcall(CreateFrame, "Frame", "GuildSearchBarNoteEditor", UIParent, "BasicFrameTemplateWithInset")
+	if not ok then
+		f = CreateFrame("Frame", "GuildSearchBarNoteEditor", UIParent, "BackdropTemplate")
+		if f.SetBackdrop and BACKDROP_DIALOG_32_32 then f:SetBackdrop(BACKDROP_DIALOG_32_32) end
+	end
+	editor = f
+	f:SetSize(320, 196)
+	f:SetPoint("CENTER", 0, 120)
+	f:SetFrameStrata("DIALOG")
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	f:SetMovable(true)
+	f:RegisterForDrag("LeftButton")
+	f:SetScript("OnDragStart", f.StartMoving)
+	f:SetScript("OnDragStop", f.StopMovingOrSizing)
+	tinsert(UISpecialFrames, "GuildSearchBarNoteEditor")   -- Escape closes it
+
+	f.title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	if not f.TitleText then f.title:SetPoint("TOP", 0, -10) end
+
+	f.pub = MakeNoteBox(f, L.PUBLIC_NOTE, -36)
+	f.off = MakeNoteBox(f, L.OFFICER_NOTE_LABEL, -86)
+
+	local save = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	save:SetSize(110, 22)
+	save:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -6, 14)
+	save:SetText(SAVE or "Save")
+	save:SetScript("OnClick", SaveEditor)
+
+	local cancel = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	cancel:SetSize(110, 22)
+	cancel:SetPoint("BOTTOMLEFT", f, "BOTTOM", 6, 14)
+	cancel:SetText(CANCEL or "Cancel")
+	cancel:SetScript("OnClick", function() f:Hide() end)
+
+	f:Hide()
+end
+
+local function SetBoxState(eb, shown, enabled, value)
+	eb:SetShown(shown)
+	eb.label:SetShown(shown)
+	eb:SetText(value or "")
+	eb:SetCursorPosition(0)
+	if enabled then eb:Enable() else eb:Disable() end
+	eb:SetTextColor(enabled and 1 or 0.6, enabled and 1 or 0.6, enabled and 1 or 0.6)
+end
+
+local function OpenEditor(m)
+	local canPub = m.isSelf or (CanEditPublicNote and CanEditPublicNote()) or false
+	local canViewOff = C_GuildInfo and C_GuildInfo.CanViewOfficerNote and C_GuildInfo.CanViewOfficerNote() or false
+	local canOff = canViewOff and C_GuildInfo.CanEditOfficerNote and C_GuildInfo.CanEditOfficerNote() or false
+	if not canPub and not canOff then Print(L.CANT_EDIT) return end
+	if not editor then CreateEditor() end
+	editor.member = m
+	editor.title:SetText(L.EDIT_TITLE:format((m.name:match("^[^-]+")) or m.name))
+	SetBoxState(editor.pub, true, canPub, m.memberNote)
+	SetBoxState(editor.off, canViewOff, canOff, m.officerNote)
+	editor:Show()
+	local first = canPub and editor.pub or editor.off
+	first:SetFocus()
+	first:HighlightText()
+end
+
+---------------------------------------------------------------------------
 -- Result rows (Blizzard's roster row template)
 ---------------------------------------------------------------------------
 
@@ -167,6 +336,7 @@ local function Row_OnEnter(self)
 	if m.officerNote and m.officerNote ~= "" then
 		GameTooltip:AddLine(L.OFFICER_NOTE:format(m.officerNote), 1, 0.5, 0.25, true)
 	end
+	GameTooltip:AddLine(L.HINT_SHIFT, 0.6, 0.6, 0.6)
 	GameTooltip:Show()
 end
 
@@ -177,6 +347,9 @@ local function Row_OnClick(self, button)
 			-- Blizzard's own handler: same context data, same menu as a roster row.
 			ml:OnClubMemberButtonClicked(self, "RightButton")
 		end
+	elseif button == "LeftButton" and IsShiftKeyDown() then
+		local m = self.GetMemberInfo and self:GetMemberInfo()
+		if m then OpenEditor(m) end
 	elseif button == "LeftButton" then
 		-- Same call as a left click on a roster row (CommunitiesMemberListMixin:OnClubMemberButtonClicked):
 		-- the member detail window on the right, with the public and officer notes.
@@ -223,7 +396,7 @@ local function SetSearchActive(active)
 	SetBlizzardListAlpha(active and 0 or 1)
 end
 
-local function RefreshResults()
+function RefreshResults()
 	if not proxy then return end
 	local text = box:GetText() or ""
 	if strtrim(text) == "" or not box:IsVisible() then
@@ -391,6 +564,7 @@ local function CreateSearchBar()
 		GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
 		GameTooltip:AddLine(L.PLACEHOLDER)
 		GameTooltip:AddLine(L.HINT_MENU, 0.8, 0.8, 0.8)
+		GameTooltip:AddLine(L.HINT_SHIFT, 0.8, 0.8, 0.8)
 		GameTooltip:AddLine(L.HINT_MOVE, 0.6, 0.6, 0.6)
 		GameTooltip:Show()
 	end)
@@ -423,8 +597,12 @@ end
 local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 for _, e in ipairs(ROSTER_EVENTS) do pcall(events.RegisterEvent, events, e) end
+pcall(events.RegisterEvent, events, "ADDON_ACTION_BLOCKED")
+pcall(events.RegisterEvent, events, "ADDON_ACTION_FORBIDDEN")
 events:SetScript("OnEvent", function(_, event, arg1)
-	if event == "ADDON_LOADED" then
+	if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+		if arg1 == ADDON then actionBlocked = true end
+	elseif event == "ADDON_LOADED" then
 		if arg1 == ADDON then
 			GuildSearchBarDB = GuildSearchBarDB or {}
 			db = GuildSearchBarDB
